@@ -39,9 +39,9 @@ class MacGraph {
 
 static float calculateVariance(const PrecomputedInfo& p1,
                                const PrecomputedInfo& p2,
-                               const float varRho,
-                               const float varTheta,
-                               const float varPhi);
+                               float varRho,
+                               float varTheta,
+                               float varPhi);
     static float otsuThresh(std::vector<float> scores);
 
     // --- findMaximalClique Core methods ---
@@ -102,10 +102,10 @@ public:
 
     // --- Getters ---
     Eigen::MatrixXf &getNSetGraphMatrix() { return graphEigen_; }
-    const igraph_vector_int_list_t* getCliques() const { return &cliques_; }
-    int getCliqueCount() const { return totalCliqueNum_; }
+    [[nodiscard]] const igraph_vector_int_list_t* getCliques() const { return &cliques_; }
+    [[nodiscard]] int getCliqueCount() const { return totalCliqueNum_; }
 
-    const Eigen::MatrixXf &getGraphEigen() const { return graphEigen_; }
-    const std::vector<VertexStruct>& getVertex() const { return graphVertex_; }
+    [[nodiscard]] const Eigen::MatrixXf &getGraphEigen() const { return graphEigen_; }
+    [[nodiscard]] const std::vector<VertexStruct>& getVertex() const { return graphVertex_; }
 
 };

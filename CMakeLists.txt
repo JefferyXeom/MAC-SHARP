@@ -98,7 +98,6 @@ set(SOURCES
         src/MacRtHypothesis.cpp
         src/MacMonitor.cpp
         src/MacEvaluator.cpp
-        include/MacEvaluator.hpp
         #    src/other_file2.cpp
 )
 # Define header files
@@ -111,6 +110,7 @@ set(HEADERS
         include/MacData.hpp
         include/MacGraph.hpp
         include/MacRtHypothesis.hpp
+        include/MacEvaluator.hpp
 #    include/other_file1.h
 #    include/other_file2.h
 )
@@ -223,3 +223,7 @@ target_link_libraries(MAC_SHARP
 add_executable(temp_test test/temp_test.cpp)
 
 add_subdirectory(test_link)
+
+
+add_executable(find_cliques_test test/find_cliques.cpp)
+target_link_libraries(find_cliques_test PRIVATE igraph::igraph)

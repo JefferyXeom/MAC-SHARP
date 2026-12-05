@@ -15,11 +15,12 @@ execution:
     correspondences: "../test_data/corr.txt"
     corresIndex: "../test_data/corr_ind.txt"
 #    output: "../test_data/output"
-    output: "../test_data/output2"
+#    output: "../test_data/output2"
+    output: "../test_data/output3"
 
   # 系统控制
   system:
-    desiredThreads: -1
+    desiredThreads: -1 # -1 for auto-detect, or set to a specific number of threads to use
     logLevel: "DEBUG" # DEBUG, INFO, WARNING, ERROR, CRITICAL
     noLogFile: false  # if true, the program will not produce the log file
 

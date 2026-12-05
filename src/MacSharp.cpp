@@ -1,4 +1,4 @@
-//// Std / FS
+// Std / FS
 #include <iostream>
 #include <filesystem>
 #include <string>
@@ -26,8 +26,9 @@
 // ----------------------------------------
 
 /**
- * @brief The main function for the registration pipeline.
- * This function executes the registration process: loads data, constructs graph, computes graph weights, finds maximal cliques,
+ * @brief
+ * The core function for the registration pipeline.
+ * This function executes the whole registration process: loads data, constructs graph, computes graph weights, finds maximal cliques,
  * generates RT hypotheses, and performs ICP refinement if enabled.
  * It also manages evaluation and logging.
  * @param macConfig Configuration object containing the settings for the registration process.
@@ -41,6 +42,7 @@ bool registration(const MacConfig &macConfig, MacData &macData, MacResult &macRe
     // Timer class is used for test
     Timer timer;
     timer.clearHistory();
+    // Initialize monitor and results
     monitor.enter("registration");
     macResult.reset();
 
@@ -48,14 +50,11 @@ bool registration(const MacConfig &macConfig, MacData &macData, MacResult &macRe
     {
         monitor.enter("loadData");
         LOG_INFO("================ Loading data... ================");
-        Timer t; t.startTiming("load data");
         if (!macData.loadData(macConfig)) {
             LOG_ERROR("Failed to load all essential data. Exiting registration.");
-            t.endTiming();
             monitor.record();
             return false;
         }
-        t.endTiming();
         monitor.record();
     }
 
@@ -188,10 +187,12 @@ static void EnableUtf8AndVTOnWindows() {
     }
 }
 #endif
+
 // ----------------------------------------
 // main()
 // ----------------------------------------
 int main(const int argc, char **argv) {
+    // Argument check
     if (argc == 1) {
         LOG_ERROR("Not enough arguments provided.");
         LOG_INFO("Usage: " << argv[0] << " <config_file>");
@@ -201,22 +202,20 @@ int main(const int argc, char **argv) {
         LOG_WARNING("Too many arguments provided. Ignoring the rest.");
     }
 
-// #if defined(_WIN32)
-//     EnableUtf8AndVTOnWindows();
-// #endif
+    // Enable UTF-8 + VT on Windows
+    // There may be terminal character display issue when this is not enable on Windows
+#if defined(_WIN32)
+    EnableUtf8AndVTOnWindows();
+#endif
 
-    // Whole-session timer (informative)
-    Timer timerAll;
-    timerAll.clearHistory();
-    timerAll.startTiming("Whole session");
-
+    // Load configuration
     MacConfig macConfig;
     macConfig.load(argv[1]);
     LOG_INFO("MAC configuration loaded from: " << argv[1]);
 
     // Early validate (fail fast)
     if (!macConfig.validate()) {
-        LOG_ERROR("Configuration is invalid. Please check required paths and datasetToRun.");
+        LOG_ERROR("Configuration is invalid. Please check required paths and datasetToRun in the config file.");
         return -1;
     }
 
@@ -241,21 +240,21 @@ int main(const int argc, char **argv) {
     MacMonitor::SetCurrent(&monitor); // for MON_ENTER etc.
     monitor.enter("wholeSession");
 
-    // Threads
+    // Threads setting
     settingThreads(macConfig.desiredThreads);
 
     // Run registration
     MacData macData;
     MacResult macResult;
-    const bool ok = registration(macConfig, macData, macResult, monitor);
+    const bool isRegistrationSuccessful = registration(macConfig, macData, macResult, monitor);
 
-    // timerAll.endTiming();
-    // monitor.recordWholeSession(timerAll.getLastElapsedTime());
+    // Record and dump time tree
     monitor.record();
     monitor.dumpTimeTree();
 
+    // Final success/failure message
     if (macConfig.evaluationEnabled) {
-        if (ok) {
+        if (isRegistrationSuccessful) {
             std::cout << GREEN << "Registration successful" << RESET << std::endl;
         } else {
             std::cout << YELLOW << "Registration failed" << RESET << std::endl;
@@ -264,5 +263,5 @@ int main(const int argc, char **argv) {
 
     // Clean sinks
     monitor.shutdown();
-    return ok ? 0 : -1;
+    return isRegistrationSuccessful ? 0 : -1;
 }

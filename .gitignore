@@ -43,3 +43,5 @@ out/*
 
 # build directories
 build/*
+doxygen_debug_output/*
+sourcetrail_project/*

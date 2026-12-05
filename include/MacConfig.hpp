@@ -26,177 +26,8 @@
 #include <cctype>
 
 #include "CommonTypes.hpp"  // enums: VarianceMode, ScoreFormula, MacLogLevel; MacLogger; LOG_* macros
-
-/**
- * @brief Per-dataset evaluation configuration loaded from YAML.
- *
- * The structure holds both absolute thresholds (meters/degrees) and optional
- * multiplier-based definitions (e.g., U3M uses multipliers w.r.t. mesh resolution).
- * To keep the rest of the pipeline simple, we expose helpers that return the
- * *effective* absolute thresholds:
- *   - getActualInlierThreshold()
- *   - getActualClusteringDistanceThreshold()
- *
- * Resolution priority when multipliers are used:
- *   1) meshResolution (explicitly provided in YAML for this dataset), if > 0
- *   2) runtimeMeshResolution (set by algorithm after loading point clouds), if > 0
- * If both are missing and only multipliers are provided, a warning is logged and a
- * conservative fallback is used (defaults kept from initialization).
- */
-struct DatasetConfig {
-    // Dataset identification, only for evaluation
-    std::string datasetName;
-
-    // --- Absolute thresholds (preferred when present) ---
-    // Units:
-    //   * rotationErrorThreshold: degrees
-    //   * translationErrorThreshold: meters
-    //   * inlierThreshold: meters
-    //   * clusteringAngleThreshold: degrees
-    //   * clusteringDistanceThreshold: meters
-    //   * successRMSEThreshold: meters
-    float reThresh = 15.0f;
-    float teThresh = 0.30f;
-    float inlierEvaThresh = 0.10f;
-    float clusterAngThresh = 5.0f;
-    float clusterDistThresh = 0.10f;
-    float successRmseThresh = 0.20f; // 配准成功的RMSE阈值
-
-    // --- Optional multiplier-based definitions (U3M style) ---
-    // If > 0, the corresponding absolute value should be resolved using resolution.
-    float inlierThreshMultiplier = 0.0f;
-    float clusterDistThreshMultiplier = 0.0f;
-
-    // --- Resolution hints (meters) ---
-    // meshResolution: dataset-scope, provided in YAML; takes precedence when > 0
-    // runtimeMeshResolution: provided by the algorithm after loading the clouds
-    float meshResolution = 0.0f;
-    float runtimeMeshResolution = 0.0f;
-
-    /**
-     * @brief Load dataset config from the YAML evaluation.datasets.<name> node.
-     * @param node YAML node containing the dataset section.
-     * @param name Dataset name key from YAML (e.g., "3DMatch", "U3M").
-     */
-    void loadFromYAML(const YAML::Node &node, const std::string &name) {
-        datasetName = name;
-
-        // Absolute paths: all are optional with sensible defaults.
-        if (node["rotationErrorThreshold"]) reThresh = node["rotationErrorThreshold"].as<float>(reThresh);
-        if (node["translationErrorThreshold"]) teThresh = node["translationErrorThreshold"].as<float>(teThresh);
-        if (node["inlierThreshold"]) inlierEvaThresh = node["inlierThreshold"].as<float>(inlierEvaThresh);
-        if (node["clusteringAngleThreshold"])
-            clusterAngThresh = node["clusteringAngleThreshold"].as<float>(
-                clusterAngThresh);
-        if (node["clusteringDistanceThreshold"])
-            clusterDistThresh = node["clusteringDistanceThreshold"].as<float>(
-                clusterDistThresh);
-        if (node["successRMSEThreshold"]) successRmseThresh = node["successRMSEThreshold"].as<float>(successRmseThresh);
-
-        // Multiplier-based fields (U3M style)
-        if (node["inlierThresholdMultiplier"])
-            inlierThreshMultiplier = node["inlierThresholdMultiplier"].as<float>(
-                inlierThreshMultiplier);
-        if (node["clusteringDistanceThresholdMultiplier"])
-            clusterDistThreshMultiplier = node["clusteringDistanceThresholdMultiplier"].as<float>(
-                clusterDistThreshMultiplier);
-
-        // Optional per-dataset mesh resolution (meters)
-        if (node["meshResolution"]) meshResolution = node["meshResolution"].as<float>(meshResolution);
-    }
-
-    /**
-     * @brief Update runtime mesh resolution (meters), typically computed from data.
-     */
-    void setRuntimeMeshResolution(const float resM) {
-        runtimeMeshResolution = resM;
-    }
-
-    /**
-     * @brief Return the resolution to use for multiplier-based thresholds.
-     * Priority: YAML meshResolution > runtimeMeshResolution. 0.0f means "unknown".
-     */
-    [[nodiscard]] float effectiveResolution() const {
-        if (meshResolution > 0.0f) return meshResolution;
-        if (runtimeMeshResolution > 0.0f) return runtimeMeshResolution;
-        return 0.0f;
-    }
-
-    /**
-     * @brief Compute the absolute inlier distance threshold in meters.
-     * If the dataset provides a multiplier and a resolution is available, use them.
-     * Else, fall back to the absolute value (inlierEvaThresh).
-     */
-    [[nodiscard]] float getActualInlierThreshold() const {
-        if (inlierThreshMultiplier > 0.0f) {
-            if (const float res = effectiveResolution(); res > 0.0f) return inlierThreshMultiplier * res;
-            // Fall back with a warning: keep absolute value if present
-            LOG_WARNING("inlierThresholdMultiplier is provided for dataset \"" << datasetName
-                << "\" but mesh resolution is unknown. Falling back to inlierThreshold=" << inlierEvaThresh << " m.");
-        }
-        return inlierEvaThresh;
-    }
-
-    /**
-     * @brief Compute the absolute clustering distance threshold in meters.
-     * If the dataset provides a multiplier and a resolution is available, use them.
-     * Else, fall back to the absolute value (clusterDistThresh).
-     */
-    [[nodiscard]] float getActualClusteringDistanceThreshold() const {
-        if (clusterDistThreshMultiplier > 0.0f) {
-            if (const float res = effectiveResolution(); res > 0.0f) return clusterDistThreshMultiplier * res;
-            // Fall back with a warning: keep absolute value if present
-            LOG_WARNING("clusteringDistanceThresholdMultiplier is provided for dataset \"" << datasetName
-                << "\" but mesh resolution is unknown. Falling back to clusteringDistanceThreshold="
-                << clusterDistThresh << " m.");
-        }
-        return clusterDistThresh;
-    }
-};
-
-// ==============================
-// Monitor configuration
-// ==============================
-
-/** Granularity levels for performance logging.
- *  CORE: only key/top-level stages;
- *  ALL : every stage recorded (fine-grained).
- */
-enum class MonitorGranularity { CORE, ALL };
-
-/** Metric-writing strategy for stage notes (CSV "note" column).
- *  OFF : never write metrics (time/memory only).
- *  AUTO: write metrics only when evaluation.enabled==true.
- *  ALL : always write metrics regardless of evaluation flag.
- */
-enum class MonitorMetrics { OFF, AUTO, ALL };
-
-/** Charset for the ASCII tree printed at the end. */
-enum class MonitorTreeCharset { UNICODE, ASCII };
-
-/** Sub-config for the time-tree (hierarchical timing summary). */
-struct MonitorTimeTreeConfig {
-    bool enabled = true; // print time-tree summary at the end
-    MonitorTreeCharset charset = MonitorTreeCharset::UNICODE;
-    bool showMemory = true; // show RSS/PeakRSS on each node
-    bool showNotes = true; // append a short note snippet per node
-    int maxDepth = -1; // -1 means no limit
-};
-
-// [Added] Summary printing control (start-of-run config dump)
-struct MonitorSummaryConfig {
-    bool enabled = true; // when false, skip printing the summary banner
-};
-
-/** Global monitor configuration. */
-struct MonitorConfig {
-    bool enabled = true; // master switch for monitoring
-    MonitorGranularity granularity = MonitorGranularity::ALL;
-    MonitorMetrics metrics = MonitorMetrics::AUTO;
-    int coreDepth = 2; // only used when granularity==CORE
-    MonitorTimeTreeConfig timeTree; // nested config
-    MonitorSummaryConfig summary; // [Added]
-};
+#include "MacConfigDataset.hpp"  // dataset config struct + YAML parsing helpers
+#include "MacConfigMonitor.hpp"  // monitor enums/config structs + YAML parsing helpers
 
 /**
  * @struct MacConfig
@@ -236,6 +67,15 @@ struct MacConfig {
     float sigmaTheta = 0.2304f; // degrees (zenith)
     float sigmaPhi = 0.09f; // degrees (azimuth)
     float nSigma = 1.0f; // n sigma for outlier rejection, must be > 0
+    // kitti
+    // float sigmaRho = 0.05f; // meters
+    // float sigmaTheta = 0.0040212385965949353452321835306f; // radius (zenith)
+    // float sigmaPhi = 0.00157079632679489661923132169164f; // radius (azimuth)
+    // 3DMatch
+    // float sigmaRho: 0.012,
+    // float sigmaTheta: 0.014,
+    // float sigmaPhi: 0.014,
+
 
     // Graph construction
     ScoreFormula scoreFormula = ScoreFormula::GAUSSIAN_KERNEL; // Formula used in Graph_construction
@@ -280,7 +120,8 @@ private:
     // pending how to use
     std::map<std::string, std::vector<std::string> > datasets;
 
-    // Helper: parse "FIXED"/"DYNAMIC"
+    // --- Helpers: parsing enum strings ---
+    // Noise model related
     static VarianceMode parseVarianceMode(const std::string &modeStr) {
         if (modeStr == "FIXED") return VarianceMode::FIXED;
         if (modeStr == "DYNAMIC") return VarianceMode::DYNAMIC;
@@ -288,7 +129,6 @@ private:
         return VarianceMode::DYNAMIC;
     }
 
-    // Helper: parse score formula
     static ScoreFormula parseScoreFormula(const std::string &formulaStr) {
         if (formulaStr == "GAUSSIAN_KERNEL") return ScoreFormula::GAUSSIAN_KERNEL;
         if (formulaStr == "QUADRATIC_FALLOFF") return ScoreFormula::QUADRATIC_FALLOFF;
@@ -296,7 +136,7 @@ private:
         return ScoreFormula::GAUSSIAN_KERNEL;
     }
 
-    // Helper: parse log level string -> MacLogLevel
+    // Log level
     static MacLogLevel parseLogLevel(const std::string &levelStr) {
         if (levelStr == "DEBUG") return MacLogLevel::MAC_DEBUG;
         if (levelStr == "INFO") return MacLogLevel::MAC_INFO;
@@ -306,38 +146,6 @@ private:
         LOG_WARNING("Unknown logLevel: " << levelStr << ", defaulting to DEBUG.");
         return MacLogLevel::MAC_DEBUG;
     }
-
-    // ==============================
-    // Inline helpers for parsing (header-only)
-    // ==============================
-    static inline std::string toLower(std::string s) {
-        std::transform(s.begin(), s.end(), s.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        return s;
-    }
-
-    static inline MonitorGranularity parseGranularity(const std::string &v, const MonitorGranularity defVal) {
-        const auto s = toLower(v);
-        if (s == "core") return MonitorGranularity::CORE;
-        if (s == "all") return MonitorGranularity::ALL;
-        return defVal;
-    }
-
-    static inline MonitorMetrics parseMetrics(const std::string &v, MonitorMetrics defVal) {
-        const auto s = toLower(v);
-        if (s == "off") return MonitorMetrics::OFF;
-        if (s == "auto") return MonitorMetrics::AUTO;
-        if (s == "all") return MonitorMetrics::ALL;
-        return defVal;
-    }
-
-    static inline MonitorTreeCharset parseCharset(const std::string &v, MonitorTreeCharset defVal) {
-        const auto s = toLower(v);
-        if (s == "unicode") return MonitorTreeCharset::UNICODE;
-        if (s == "ascii") return MonitorTreeCharset::ASCII;
-        return defVal;
-    }
-
 public:
     MacConfig() = default;
 
@@ -402,7 +210,7 @@ public:
                 MacLogger::setLevel(logLevel);
             }
         } else {
-            LOG_ERROR("Config file has no execution field!");
+            LOG_ERROR("Config file has no execution field! Exit.");
             return;
         }
 
@@ -453,6 +261,8 @@ public:
                 if (h["localEvaluationMetric"]) metric = h["localEvaluationMetric"].as<std::string>();
             }
 
+            // cluster (waiting to be filled)
+
             // refinement
             if (alg["refinement"]) {
                 const YAML::Node r = alg["refinement"];
@@ -473,19 +283,19 @@ public:
         if (root["evaluation"]) {
             const YAML::Node eva = root["evaluation"];
 
-            // paths (optional)
+            // Ground truth
             if (eva["paths"]) {
                 const YAML::Node ep = eva["paths"];
                 if (ep["groundTruthLabels"]) gtLabelPath = ep["groundTruthLabels"].as<std::string>();
                 if (ep["groundTruthTransform"]) gtTfPath = ep["groundTruthTransform"].as<std::string>();
             }
 
-            // datasets
+            // Datasets
             if (eva["datasets"]) {
                 for (const auto &kv: eva["datasets"]) {
-                    const std::string name = kv.first.as<std::string>();
+                    const auto name = kv.first.as<std::string>();
                     DatasetConfig ds;
-                    ds.loadFromYAML(kv.second, name);
+                    ds.load(kv.second, name);
                     availableDatasetConfigs_[name] = ds;
                 }
             }
@@ -498,143 +308,24 @@ public:
             switchToDataset(currentDatasetName);
         }
 
-        // ==============================
-        // [Added] evaluation.enabled
-        // ==============================
+        //
         try {
+            // Only set evaluationEnabled if the field is present.
             if (root["evaluation"] && root["evaluation"]["enabled"]) {
-                this->evaluationEnabled = root["evaluation"]["enabled"].as<bool>(true);
+                this->evaluationEnabled = true;
             } else {
-                this->evaluationEnabled = true; // default
+                this->evaluationEnabled = false;
             }
         } catch (const std::exception &e) {
-            LOG_WARNING("Failed to parse evaluation.enabled, fallback to true. Error: " << e.what());
-            this->evaluationEnabled = true;
+            LOG_WARNING("Failed to parse evaluation.enabled, fallback to false. Error: " << e.what());
+            this->evaluationEnabled = false;
         }
 
-        // ==============================
-        // [Added] monitor.* (enabled/granularity/metrics/coreDepth/timeTree/summary)
-        // ==============================
         try {
-            if (root["monitor"]) {
-                const auto &m = root["monitor"];
-
-                // monitor.enabled
-                if (m["enabled"]) {
-                    this->monitor.enabled = m["enabled"].as<bool>(true);
-                } else {
-                    this->monitor.enabled = true;
-                }
-
-                // monitor.granularity
-                if (m["granularity"]) {
-                    auto gStr = m["granularity"].as<std::string>("CORE");
-                    auto gNew = parseGranularity(gStr, MonitorGranularity::CORE);
-                    this->monitor.granularity = gNew;
-                    // We have quite strong case check, those the redundant check can be ignored.
-                    // Same for the other fields
-                    // if (!(gNew == MonitorGranularity::CORE || gNew == MonitorGranularity::ALL)) {
-                    //     LOG_WARNING("Invalid monitor.granularity=" << gStr.c_str() << ", fallback to CORE.");
-                    //     this->monitor.granularity = MonitorGranularity::CORE;
-                    // }
-                } else {
-                    this->monitor.granularity = MonitorGranularity::CORE;
-                }
-
-                // monitor.metrics
-                if (m["metrics"]) {
-                    auto ms = m["metrics"].as<std::string>("AUTO");
-                    auto mv = parseMetrics(ms, MonitorMetrics::AUTO);
-                    this->monitor.metrics = mv;
-                    // if (!(mv == MonitorMetrics::OFF || mv == MonitorMetrics::AUTO || mv == MonitorMetrics::ALL)) {
-                    //     LOG_WARNING("Invalid monitor.metrics=" << ms.c_str() <<", fallback to AUTO.");
-                    //     this->monitor.metrics = MonitorMetrics::AUTO;
-                    // }
-                } else {
-                    this->monitor.metrics = MonitorMetrics::AUTO;
-                }
-
-                // monitor.coreDepth (only used when granularity==CORE)
-                if (m["coreDepth"]) {
-                    this->monitor.coreDepth = std::max(0, m["coreDepth"].as<int>(2));
-                } else {
-                    this->monitor.coreDepth = 2;
-                }
-
-                // monitor.timeTree
-                if (m["timeTree"]) {
-                    const auto &t = m["timeTree"];
-
-                    if (t["enabled"]) {
-                        this->monitor.timeTree.enabled = t["enabled"].as<bool>(true);
-                    } else {
-                        this->monitor.timeTree.enabled = true;
-                    }
-                    if (t["charset"]) {
-                        auto cs = t["charset"].as<std::string>("unicode");
-                        this->monitor.timeTree.charset = parseCharset(cs, MonitorTreeCharset::UNICODE);
-                        // if (!(this->monitor.timeTree.charset == MonitorTreeCharset::UNICODE ||
-                        //       this->monitor.timeTree.charset == MonitorTreeCharset::ASCII)) {
-                        //     LOG_WARNING("Invalid monitor.timeTree.charset, fallback to 'unicode'.");
-                        //     this->monitor.timeTree.charset = MonitorTreeCharset::UNICODE;
-                        // }
-                    } else {
-                        this->monitor.timeTree.charset = MonitorTreeCharset::UNICODE;
-                    }
-                    if (t["showMemory"]) {
-                        this->monitor.timeTree.showMemory = t["showMemory"].as<bool>(true);
-                    } else {
-                        this->monitor.timeTree.showMemory = true;
-                    }
-                    if (t["showNotes"]) {
-                        this->monitor.timeTree.showNotes = t["showNotes"].as<bool>(true);
-                    } else {
-                        this->monitor.timeTree.showNotes = true;
-                    }
-                    if (t["maxDepth"]) {
-                        this->monitor.timeTree.maxDepth = t["maxDepth"].as<int>(-1);
-                    } else {
-                        this->monitor.timeTree.maxDepth = -1;
-                    }
-                } else {
-                    this->monitor.timeTree.enabled = true;
-                    this->monitor.timeTree.charset = MonitorTreeCharset::UNICODE;
-                    this->monitor.timeTree.showMemory = true;
-                    this->monitor.timeTree.showNotes = true;
-                    this->monitor.timeTree.maxDepth = -1;
-                }
-
-                // [Added] monitor.summary.enabled
-                if (m["summary"] && m["summary"]["enabled"]) {
-                    this->monitor.summary.enabled = m["summary"]["enabled"].as<bool>(true);
-                } else {
-                    this->monitor.summary.enabled = true; // default
-                }
-            } else {
-                // Entire monitor section missing: set defaults
-                this->monitor.enabled = true;
-                this->monitor.granularity = MonitorGranularity::CORE;
-                this->monitor.metrics = MonitorMetrics::AUTO;
-                this->monitor.coreDepth = 2;
-                this->monitor.timeTree.enabled = true;
-                this->monitor.timeTree.charset = MonitorTreeCharset::UNICODE;
-                this->monitor.timeTree.showMemory = true;
-                this->monitor.timeTree.showNotes = true;
-                this->monitor.timeTree.maxDepth = -1;
-                this->monitor.summary.enabled = true;
-            }
+            monitor.load(root["monitor"]);
         } catch (const std::exception &e) {
             LOG_WARNING("Failed to parse 'monitor' config, fall back to defaults. Error: " << e.what());
-            this->monitor.enabled = true;
-            this->monitor.granularity = MonitorGranularity::CORE;
-            this->monitor.metrics = MonitorMetrics::AUTO;
-            this->monitor.coreDepth = 2;
-            this->monitor.timeTree.enabled = true;
-            this->monitor.timeTree.charset = MonitorTreeCharset::UNICODE;
-            this->monitor.timeTree.showMemory = true;
-            this->monitor.timeTree.showNotes = true;
-            this->monitor.timeTree.maxDepth = -1;
-            this->monitor.summary.enabled = true;
+            monitor.resetDefaults();
         }
     }
 
@@ -668,6 +359,10 @@ public:
         // Keep compatibility: "threshold" is used as a generic distance cutoff by some routines.
         threshold = currentDatasetConfig.getActualClusteringDistanceThreshold();
     }
+
+
+    // TODO: 理清U3M相关的逻辑，可以暂时不需要U3M相关内容，不特殊化处理，先确保kitti和3dmatch系列能够通用
+    // 理清算法流，检查没有使用的或者重复使用的config变量，精简config
 
     /**
      * @brief Quick helper used by a few places to check U3M-specific paths.

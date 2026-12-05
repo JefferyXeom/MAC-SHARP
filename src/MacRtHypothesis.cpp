@@ -58,7 +58,7 @@ void MacRtHypothesis::sampleCandidates(const MacGraph &graph) {
     // Later we will sort the vertexCliqueSupports based on score, so we need to keep track of original index
     // ---- [MON] hypo/sample/init_index ----
     MON_ENTER("hypo/sample/init_index");
-    // #pragma omp parallel for
+#pragma omp parallel for
     for (int i = 0; i < data_.totalCorresNum; i++) {
         vertexCliqueSupports[i].vertexIndex = i;
     }
@@ -69,7 +69,7 @@ void MacRtHypothesis::sampleCandidates(const MacGraph &graph) {
     // ---- [MON] hypo/sample/score_aggregation ----
     MON_ENTER("hypo/sample/score_aggregation");
     const auto &graphMatrix = graph.getGraphEigen();
-    // #pragma omp parallel for
+// #pragma omp parallel for
     for (int i = 0; i < data_.totalCliqueNum; i++) {
         const igraph_vector_int_t *v = igraph_vector_int_list_get_ptr(graph.getCliques(), i);
         float weight = 0.0;
@@ -93,14 +93,14 @@ void MacRtHypothesis::sampleCandidates(const MacGraph &graph) {
     float avg_score = 0;
     // For each vertex, iterate through all cliques it belongs to and sum up the clique scores
     // Ths sum of the score is the score of the vertex
-    // #pragma omp parallel for
+#pragma omp parallel for
     for (int i = 0; i < data_.totalCorresNum; ++i) {
         // compute the score of each correspondence, clique_ind_score.size() is the number of cliques that the correspondence belongs to
         for (int j = 0; j < vertexCliqueSupports[i].participatingCliques.size(); ++j) {
             vertexCliqueSupports[i].score += vertexCliqueSupports[i].participatingCliques[j].cliqueScore;
         }
         // 写法能够优化，让omp自己去管理累加
-        // #pragma omp critical
+#pragma omp critical
         {
             avg_score += vertexCliqueSupports[i].score;
         }
@@ -270,7 +270,9 @@ void MacRtHypothesis::generateHypotheses() {
     std::vector<int> currentCliqueVertexesIndex; // selected vertexes index in the current clique
     std::vector<float> triangularScoresInFilteredClique; // triangular scores in the current clique
 
-    // #pragma omp parallel for
+// #pragma omp parallel for default(none) schedule(dynamic) \
+//     shared(totalEstimateNum, sampledCliqueIndices_, currentCliqueVertexesIndex, srcPts, tgtPts, \
+//     triangularScoresInFilteredClique, hypothesisCounter, bestIndividualHypoIndex, bestIndividualScore)
     for (int i = 0; i < totalEstimateNum; ++i) {
         const int clique_idx = sampledCliqueIndices_[i];
         const igraph_vector_int_t *v = igraph_vector_int_list_get_ptr(graph_.getCliques(), clique_idx);
@@ -323,30 +325,31 @@ void MacRtHypothesis::generateHypotheses() {
                                         config_.currentDatasetConfig.inlierEvaThresh);
         const float localScore = transScoreByLocalClique(srcPts, tgtPts, estTransMat,
                                                          config_.currentDatasetConfig.inlierEvaThresh, config_.metric);
-
+// #pragma omp critical
+//         {
         if (globalScore > 0) {
-            // #pragma omp critical
-            TransformHypothesis currentHypo;
-            currentHypo.originalIndex_ = i;
-            currentHypo.transform_ = estTransMat;
-            currentHypo.globalScore_ = globalScore;
-            currentHypo.localScore_ = localScore;
-            currentHypo.sourceCorrespondenceIndices_ = std::move(currentCliqueVertexIndices);
+                TransformHypothesis currentHypo;
+                currentHypo.originalIndex_ = i;
+                currentHypo.transform_ = estTransMat;
+                currentHypo.globalScore_ = globalScore;
+                currentHypo.localScore_ = localScore;
+                currentHypo.sourceCorrespondenceIndices_ = std::move(currentCliqueVertexIndices);
 
-            hypothesisCounter++;
-            // temporary variables for debug
-            float re;
-            float te;
-            // ---------------------------- Evaluation part ----------------------------
-            currentHypo.isGtCorrect_ = evaluationEst(estTransMat, data_.gtTransform, 15, 30, re, te);
-            // -------------------------------------------------------------------------
-            // betsIndividualHypothesis is generated from each single clique weighted SVD
-            if (currentHypo.globalScore_ > bestIndividualScore) {
-                bestIndividualHypoIndex = hypothesisCounter;
-                bestIndividualScore = currentHypo.globalScore_;
+                hypothesisCounter++;
+                // temporary variables for debug
+                float re;
+                float te;
+                // ---------------------------- Evaluation part ----------------------------
+                currentHypo.isGtCorrect_ = evaluationEst(estTransMat, data_.gtTransform, 15, 30, re, te);
+                // -------------------------------------------------------------------------
+                // betsIndividualHypothesis is generated from each single clique weighted SVD
+                if (currentHypo.globalScore_ > bestIndividualScore) {
+                    bestIndividualHypoIndex = hypothesisCounter;
+                    bestIndividualScore = currentHypo.globalScore_;
+                }
+                hypotheses_.push_back(currentHypo);
             }
-            hypotheses_.push_back(currentHypo);
-        }
+        // }
 
         // reset for next iteration
         srcPts.reset(new pcl::PointCloud<pcl::PointXYZ>);
